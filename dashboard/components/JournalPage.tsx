@@ -1,11 +1,12 @@
 "use client";
 
 import { ArrowLeft } from "lucide-react";
+import { useMemo, useState } from "react";
 import { dayTime, inr, num, signed, signedInr } from "@/lib/format";
 import { usePoll } from "@/lib/usePoll";
 import { DecisionTrace, type Gate, type TraceEnd } from "./DecisionTrace";
 import JournalView from "./JournalView";
-import { Empty, Tabs } from "./ui";
+import { Empty, Segmented, Tabs } from "./ui";
 
 type Row = {
   id: string; at: string; symbol: string; side: string; strategy: string; mode: string; harness_id: string | null;
@@ -38,9 +39,27 @@ export default function JournalPage({ go, sub }: { go: (to: string) => void; sub
   );
 }
 
+type Show = "taken" | "asked" | "all";
+const PAGE = 40;
+const dayOf = (iso: string) => new Intl.DateTimeFormat("en-IN", { timeZone: "Asia/Kolkata", weekday: "short", day: "numeric", month: "short" }).format(new Date(iso));
+const timeOf = (iso: string) => new Intl.DateTimeFormat("en-IN", { timeZone: "Asia/Kolkata", hour: "2-digit", minute: "2-digit", hour12: false }).format(new Date(iso));
+
 function Decisions({ go }: { go: (to: string) => void }) {
   const ledger = usePoll<Ledger>("/api/decisions", 15000);
-  const rows = ledger.data?.rows ?? [];
+  const [show, setShow] = useState<Show>("all");
+  const [limit, setLimit] = useState(PAGE);
+  const all = ledger.data?.rows ?? [];
+  const rows = useMemo(() => all.filter((r) => show === "all" || (show === "taken" ? r.taken : r.asked)), [all, show]);
+  const days = useMemo(() => {
+    const out: { day: string; rows: Row[]; r: number; taken: number }[] = [];
+    for (const r of rows.slice(0, limit)) {
+      const d = dayOf(r.at);
+      const last = out[out.length - 1];
+      if (!last || last.day !== d) out.push({ day: d, rows: [r], r: r.r ?? 0, taken: r.taken ? 1 : 0 });
+      else { last.rows.push(r); last.r += r.r ?? 0; last.taken += r.taken ? 1 : 0; }
+    }
+    return out;
+  }, [rows, limit]);
   const a = ledger.data?.attribution;
   if (!ledger.data) return <Empty title={ledger.error ? "The ledger could not be read." : "Loading."}>{ledger.error ?? ""}</Empty>;
   if (!rows.length) return <Empty title="No decisions yet.">Every setup the rules propose is written here, with what each gate did and what the setup went on to do.</Empty>;
@@ -62,22 +81,36 @@ function Decisions({ go }: { go: (to: string) => void }) {
         </section>
       )}
       <section className="section">
-        <div className="section-head"><h2>Every setup</h2><p>Open one to see what it knew, who decided, and how it ended</p></div>
-        <div className="table-wrap"><table className="ledger">
-          <thead><tr><th>When</th><th>Setup</th><th>Rule</th><th>Model said</th><th>Taken</th><th className="num">It went on to make</th><th>Harness</th></tr></thead>
-          <tbody>{rows.map((r) => (
-            <tr key={r.id}>
-              <td className="tnum">{dayTime(r.at)}</td>
-              <td><a href={`/journal/${r.id}`} onClick={(e) => { if (!e.metaKey && !e.ctrlKey) { e.preventDefault(); go(`/journal/${r.id}`); } }}><span className="ticker">{r.symbol}</span></a>{" "}
-                <span className={`dir ${r.side === "BUY" ? "buy" : "sell"}`}>{r.side === "BUY" ? "long" : "short"}</span></td>
-              <td>{SETUP[r.strategy] ?? r.strategy}</td>
-              <td>{LLM_WORD[r.llm]}{r.llm === "shrunk" && r.size !== null ? ` to ${Math.round(r.size * 100)}%` : ""}</td>
-              <td>{r.taken === null ? "still open" : r.taken ? "yes" : "no"}</td>
-              <td className={`num ${r.r === null ? "" : r.r > 0 ? "gain" : r.r < 0 ? "loss" : ""}`}>{r.r === null ? "–" : `${signed(r.r, 2)}R`}</td>
-              <td className="tnum soft">{r.harness_id ? r.harness_id.slice(0, 7) : "–"}</td>
-            </tr>
-          ))}</tbody>
-        </table></div>
+        <div className="section-head"><h2>Every setup</h2><p>Grouped by day, newest first. Open one to see what it knew, who decided, and how it ended</p></div>
+        <div className="ledger-tools">
+          <Segmented label="Which setups" value={show} onChange={(v) => { setShow(v); setLimit(PAGE); }} options={[
+            { value: "all", label: `All (${all.length})` },
+            { value: "taken", label: `Taken (${all.filter((r) => r.taken).length})` },
+            { value: "asked", label: `LLM asked (${all.filter((r) => r.asked).length})` },
+          ]} />
+        </div>
+        {!rows.length ? <p className="quiet-line">No setups match.</p> : (
+          <div className="table-wrap"><table className="ledger">
+            <thead><tr><th>Time</th><th>Stock</th><th>Rule</th><th>LLM</th><th>Taken</th><th className="num">Followed to the end</th></tr></thead>
+            {days.map((g) => (
+              <tbody key={g.day}>
+                <tr className="day-row"><th colSpan={6}><span>{g.day}</span><span className="soft">{g.rows.length} setups, {g.taken} taken, <span className={g.r > 0 ? "gain" : g.r < 0 ? "loss" : ""}>{signed(g.r, 1)}R</span> if all were followed</span></th></tr>
+                {g.rows.map((r) => (
+                  <tr key={r.id} className={r.taken ? "is-taken" : ""} onClick={() => go(`/journal/${r.id}`)}>
+                    <td className="tnum">{timeOf(r.at)}</td>
+                    <td><a href={`/journal/${r.id}`} onClick={(e) => { e.stopPropagation(); if (!e.metaKey && !e.ctrlKey) { e.preventDefault(); go(`/journal/${r.id}`); } }}><span className="ticker">{r.symbol}</span></a>{" "}
+                      <span className={`dir ${r.side === "BUY" ? "buy" : "sell"}`}>{r.side === "BUY" ? "long" : "short"}</span></td>
+                    <td>{SETUP[r.strategy] ?? r.strategy}</td>
+                    <td className={r.asked ? "" : "soft"}>{LLM_WORD[r.llm]}{r.llm === "shrunk" && r.size !== null ? ` to ${Math.round(r.size * 100)}%` : ""}</td>
+                    <td>{r.taken === null ? <span className="soft">still open</span> : r.taken ? <span className="chip-take">taken</span> : <span className="soft">no</span>}</td>
+                    <td className={`num ${r.r === null ? "" : r.r > 0 ? "gain" : r.r < 0 ? "loss" : ""}`}>{r.r === null ? "–" : `${signed(r.r, 2)}R`}</td>
+                  </tr>
+                ))}
+              </tbody>
+            ))}
+          </table></div>
+        )}
+        {rows.length > limit && <button type="button" className="more" onClick={() => setLimit(limit + PAGE * 2)}>Show {Math.min(PAGE * 2, rows.length - limit)} more of {rows.length - limit}</button>}
       </section>
     </div>
   );

@@ -80,7 +80,9 @@ export default function DeskView({ state, refresh, setup, go }: { state: LiveSta
   const stop = () => run("stop", async () => { await post("/api/control", { action: "ai_stop" }); await wakeWorker().catch(() => undefined); });
   const wake = () => run("wake", () => wakeWorker());
   const retrain = () => run("train", () => startJob("train", {}));
-  const setStrict = (v: "0" | "1") => run("mode", () => post("/api/control", { action: "ai_params", params: { ...(desk?.params ?? {}), strict: Number(v) } }));
+  // What the owner last chose wins over the desk's copy, which is only refreshed on the desk's next bar.
+  const params = { ...(desk?.params ?? {}), ...(control?.ai_params ?? {}) };
+  const setStrict = (v: "0" | "1") => run("mode", () => post("/api/control", { action: "ai_params", params: { ...params, strict: Number(v) } }));
 
   const enabled = !!control?.intraday_enabled && !control?.kill_switch;
   const status = desk ? STATUS[desk.status] ?? STATUS.off : { tone: "idle" as const, text: "Not started yet" };
@@ -90,7 +92,7 @@ export default function DeskView({ state, refresh, setup, go }: { state: LiveSta
   const training = ai.data?.job && (ai.data.job.status === "queued" || ai.data.job.status === "running") ? ai.data.job : null;
   const report = ai.data?.model?.report ?? null;
   const market = desk?.market ?? {};
-  const strict = String(desk?.params?.strict ?? 0) as "0" | "1";
+  const strict = String(params.strict ?? 0) as "0" | "1";
   const llmOn = !!desk?.llm.on;
 
   return (
@@ -121,6 +123,8 @@ export default function DeskView({ state, refresh, setup, go }: { state: LiveSta
         </div>
       </div>
 
+      <Scorecard control={control} strict={strict === "1"} onLearn={() => setStrict("0")} />
+
       <dl className="reads">
         <div><dt>Market</dt><dd>{REGIME[market.label ?? "unknown"] ?? market.label}
           <small>{market.index_ret_open_pct !== undefined ? <>Nifty <span className={tone(market.index_ret_open_pct)}>{sign(market.index_ret_open_pct)}%</span></> : "no read yet"}{market.breadth_up_pct !== undefined && `, ${market.breadth_up_pct}% of stocks up`}</small></dd></div>
@@ -146,8 +150,8 @@ export default function DeskView({ state, refresh, setup, go }: { state: LiveSta
 
       <div className="desk-grid">
         <div className="desk-main">
-          <Block title="Today's setups" aside="Each setup runs left to right. The faint channel is full size; the filled core is what is left of it.">
-            {desk?.decisions.length ? <Tape rows={desk.decisions} llmOn={llmOn} go={go} /> : (
+          <Block title="Today's setups" aside="Open one to see who decided and why">
+            {desk?.decisions.length ? <SetupList rows={desk.decisions} llmOn={llmOn} go={go} /> : (
               <p className="quiet-line">{enabled ? `No setups yet today. The desk checks every five minutes between ${(desk?.limits.entry_window ?? "09:30-14:30").replace("-", " and ")} IST.` : "The desk is off. Start it to see setups here."}</p>
             )}
           </Block>
@@ -196,6 +200,85 @@ function Block({ title, aside, children }: { title: string; aside?: React.ReactN
       <header><h2>{title}</h2>{aside && <div className="blk-aside">{aside}</div>}</header>
       {children}
     </section>
+  );
+}
+
+/** "Is it working?" in four plain answers, from the paper record and the model's own report. */
+function Scorecard({ control, strict, onLearn }: { control?: LiveState["control"]; strict: boolean; onLearn: () => void }) {
+  const days = control?.ai_history ?? [];
+  const model = control?.ai_model ?? null;
+  const net = days.reduce((a, d) => a + d.net, 0);
+  const costs = days.reduce((a, d) => a + d.costs, 0);
+  const trades = days.reduce((a, d) => a + d.trades, 0);
+  const wins = days.reduce((a, d) => a + d.wins, 0);
+  const gross = net + costs;
+  const costShare = gross > 0 ? Math.round((costs / gross) * 100) : null;
+  const best = model?.best?.avg_r ?? null, all = model?.all?.avg_r ?? null;
+  const lift = best !== null && all !== null ? best - all : null;
+  const noTrades = strict && model?.policy?.strict === null;
+  if (!days.length && !model) return null;
+  return (
+    <section className="scorecard" aria-label="Is the desk working?">
+      <h3>Is it working?</h3>
+      <div className="score-grid">
+        <div className="score">
+          <span className="score-q">Has it made money?</span>
+          <b className={tone(net)}>{days.length ? signedInr(net) : "–"}</b>
+          <span className="score-a">{days.length ? `after costs, from ${plural(trades, "paper trade")} over ${plural(days.length, "day")}; ${trades ? Math.round((wins / trades) * 100) : 0}% won.` : "No trading days yet."}</span>
+        </div>
+        <div className="score">
+          <span className="score-q">Where did the gains go?</span>
+          <b>{costShare === null ? (costs ? inr(costs) : "–") : `${costShare}%`}</b>
+          <span className="score-a">{costShare === null ? `${inr(costs)} in charges and slippage, and the trades lost before costs too.` : `of what the trades made before costs (${inr(gross)}) went on charges and slippage (${inr(costs)}).`}</span>
+        </div>
+        <div className="score">
+          <span className="score-q">Can the model pick winners?</span>
+          <b>{model?.auc != null ? (model.auc >= 0.55 ? "A little" : "Barely") : "–"}</b>
+          <span className="score-a">{model ? <>Its best-scored 30% made {sign(best)}R a trade against {sign(all)}R for taking everything{lift !== null ? ` (${sign(lift, 2)}R better)` : ""}. A trade needs about +0.3R just to cover costs.</> : "Not trained yet."}</span>
+        </div>
+        <div className="score">
+          <span className="score-q">What is it doing now?</span>
+          <b>{noTrades ? "Standing aside" : strict ? "Strict" : "Learning"}</b>
+          <span className="score-a">{noTrades
+            ? "Strict mode trades only a score the model has seen profit at, and none has, so it takes no trades. Setups are still followed and scored."
+            : strict ? `Trades only setups scored ${Math.round((model?.policy?.strict ?? 0) * 100)}% or higher.` : "Trades its best-scored 30% on paper to build a record, whatever the verdict."}</span>
+          {noTrades && <button type="button" className="linkish" onClick={onLearn}>Switch to Learning to keep a paper record</button>}
+        </div>
+      </div>
+    </section>
+  );
+}
+
+type Filter = "taken" | "llm" | "all";
+
+/** The day's setups, most recent first. Usually most were cut by the model, so the list opens on what was
+ *  taken (or on the latest few) instead of fifty near-identical rows. */
+function SetupList({ rows, llmOn, go }: { rows: DeskDecision[]; llmOn: boolean; go?: Go }) {
+  const taken = rows.filter((d) => d.verdict === "take");
+  const asked = rows.filter((d) => !NOT_LLM.has(d.by) || d.said !== undefined || d.confidence !== undefined);
+  const byModel = rows.filter((d) => d.verdict === "skip" && d.by === "model").length;
+  const byLimits = rows.filter((d) => d.verdict === "skip" && d.by !== "model").length;
+  const [filter, setFilter] = useState<Filter>(taken.length ? "taken" : "all");
+  const [more, setMore] = useState(false);
+  const shown = filter === "taken" ? taken : filter === "llm" ? asked : rows;
+  const LIMIT = 8;
+  const visible = more ? shown : shown.slice(-LIMIT);
+  return (
+    <>
+      <div className="setup-summary">
+        <p>
+          <b>{plural(rows.length, "setup")}</b> today: <span className="chip-take">{taken.length} taken</span>
+          <span className="chip-cut">{byModel} scored too low</span>
+          {byLimits > 0 && <span className="chip-cut">{byLimits} stopped by a limit or the desk</span>}
+        </p>
+        <Segmented label="Which setups" value={filter} onChange={(v) => { setFilter(v); setMore(false); }}
+          options={[{ value: "taken", label: `Taken (${taken.length})` }, { value: "llm", label: `LLM asked (${asked.length})` }, { value: "all", label: `All (${rows.length})` }]} />
+      </div>
+      {shown.length ? <Tape rows={visible} llmOn={llmOn} go={go} /> : <p className="quiet-line">{filter === "taken" ? "Nothing was taken today." : "The LLM was not asked about any setup today."}</p>}
+      {shown.length > LIMIT && (
+        <button type="button" className="more" onClick={() => setMore(!more)}>{more ? "Show only the latest" : `Show all ${shown.length}`}</button>
+      )}
+    </>
   );
 }
 
@@ -430,7 +513,9 @@ function Spark({ rows }: { rows: [string, number, number][] }) {
 }
 
 function Notes({ control }: { control?: LiveState["control"] }) {
+  const [all, setAll] = useState(false);
   const mem = control?.ai_memory;
+  const lessons = [...(mem?.lessons ?? [])].reverse();
   const review = mem?.last_review;
   if (!review && !mem?.lessons?.length) return <p className="quiet-line">After each close the desk writes up its day here. With an LLM connected it also keeps a few lessons and reads them before every decision.</p>;
   const byModel = !!review?.summary;
@@ -440,7 +525,8 @@ function Notes({ control }: { control?: LiveState["control"] }) {
         ? <div className="voice-block"><div className="who"><span className="tag">{review.by}</span><span className="tag">non-binding</span><span>{review.day}</span></div><p>{review.summary}</p></div>
         : <p>{review.numbers.trades} trade{review.numbers.trades === 1 ? "" : "s"}, net {signedInr(review.numbers.net_pnl)}.</p>)}
       {review && review.numbers.skipped_avg_r !== null && <p className="soft small" style={{ marginTop: 8 }}>Skipped setups averaged {sign(review.numbers.skipped_avg_r)}R; taken ones {sign(review.numbers.taken_avg_r)}R.</p>}
-      {mem?.lessons?.length ? <ul>{[...mem.lessons].reverse().map((l, i) => <li key={i}><span className="soft">{l.day.slice(5)}</span><span className="voice">{l.text}</span></li>)}</ul> : null}
+      {lessons.length ? <ul>{(all ? lessons : lessons.slice(0, 3)).map((l, i) => <li key={i}><span className="soft">{l.day.slice(5)}</span><span className="voice">{l.text}</span></li>)}</ul> : null}
+      {lessons.length > 3 && <button type="button" className="linkish" onClick={() => setAll(!all)}>{all ? "Show fewer lessons" : `Show all ${lessons.length} lessons`}</button>}
       {mem?.lessons?.length ? <p className="soft small" style={{ marginTop: 10 }}>Lessons are written by the LLM from one day&apos;s evidence. They are kept here for you to read and are not shown back to the model unless the harness says so.</p> : null}
     </div>
   );
