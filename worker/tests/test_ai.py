@@ -601,3 +601,15 @@ class TestAdapter:
         s, client, _ = self._chat('{"decision":"cancel","confidence":1,"rationale":"x"}')
         reply = ModelAdapter(s, client, family="chat").ask("rebalance_reviewer", "x")
         assert reply.data is None and "decision must be approve or postpone" in reply.error
+
+
+def test_day_review_rows_fit_a_free_tier():
+    from thunderbot.ai.reflect import compact_rows
+
+    taken = [{"t": "09:40", "symbol": "A", "verdict": "take", "r": -1.0, "flags": []}]
+    skipped = [{"t": f"10:{i:02d}", "symbol": f"S{i}", "verdict": "skip", "r": i / 10, "note": "", "prob": None} for i in range(60)]
+    rows = compact_rows(taken + skipped, limit=10)
+    assert len(rows) == 10 and rows[0]["symbol"] == "A"  # the taken trade always stays
+    assert {r["symbol"] for r in rows[1:]} == {f"S{i}" for i in range(51, 60)}  # then the biggest movers
+    assert all("prob" not in r and "flags" not in r for r in rows)  # empty fields are dropped
+    assert compact_rows(taken) == [{"t": "09:40", "symbol": "A", "verdict": "take", "r": -1.0}]

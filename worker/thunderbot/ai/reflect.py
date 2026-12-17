@@ -22,6 +22,22 @@ from ..llm.adapter import ModelAdapter, configured
 log = logging.getLogger(__name__)
 
 MAX_LESSONS = 8
+# Free LLM tiers cap input tokens per minute (Groq's free tier: 7,000 for qwen3.8-27b). A busy day had 60
+# setups, which pushed the review just over that, so it is sent compactly and at most this many setups.
+MAX_REVIEW_SETUPS = 40
+REVIEW_KEYS = ("t", "symbol", "side", "kind", "prob", "verdict", "by", "r", "outcome", "pnl", "exit")
+
+
+def compact_rows(decisions: list[dict[str, Any]], limit: int = MAX_REVIEW_SETUPS) -> list[dict[str, Any]]:
+    """Each setup as its non-empty fields. On a busy day: every taken trade, then the skipped setups that
+    moved most either way, so the review still sees what the desk did and what it missed."""
+    rows = [{k: d[k] for k in REVIEW_KEYS if d.get(k) not in (None, "", [])} for d in decisions]
+    if len(rows) <= limit:
+        return rows
+    taken = [r for r in rows if r.get("verdict") == "take"]
+    rest = sorted((r for r in rows if r.get("verdict") != "take"), key=lambda r: -abs(float(r.get("r") or 0)))
+    keep = {id(r) for r in (taken + rest)[:limit]}
+    return [r for r in rows if id(r) in keep]
 
 def lessons_for_prompt(control: dict[str, Any]) -> list[dict[str, Any]]:
     """The lessons the trader is shown: none unless the harness's memory mode is "inject"."""
@@ -56,10 +72,9 @@ def review_day(store: Any, s: Settings, st: dict[str, Any], control: dict[str, A
     memory = dict(control.get("ai_memory") or {})
     review: dict[str, Any] = {"day": st["day"], "numbers": numbers, "summary": "", "by": "none"}
     if configured(s) and st["decisions"]:
-        rows = [{k: d.get(k) for k in ("t", "symbol", "side", "kind", "prob", "verdict", "by", "r", "outcome", "pnl", "exit")}
-                for d in st["decisions"]]
         user = json.dumps({"numbers": numbers, "market_at_close": (control.get("ai_desk") or {}).get("market"),
-                           "setups": rows, "earlier_lessons": memory.get("lessons") or []}, indent=1, default=str)
+                           "setups": compact_rows(st["decisions"]), "earlier_lessons": [x.get("text") for x in memory.get("lessons") or []]},
+                          separators=(",", ":"), default=str)
         adapter = adapter or ModelAdapter(s)
         reply = adapter.ask("day_reviewer", user)
         if reply.data is None:
