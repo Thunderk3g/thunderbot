@@ -625,8 +625,11 @@ class TestArchive:
         now = datetime.combine(d3, datetime.min.time(), tzinfo=IST).replace(hour=11)
         assert archive.save(store, data, now=now) == [d1.isoformat(), d2.isoformat()]  # today is not over: not kept
         assert archive.save(store, data, now=now) == []  # each day once
+        wider = {**data, "CCC": flat_session(d1, 20.0)}
+        assert archive.save(store, wider, now=now) == [d1.isoformat()]  # a run with more stocks rewrites the day
+        assert len(store.select("bar_archive", {"day": d1.isoformat()})) == 1
         older = archive.load_older(store, before=d2)
-        assert set(older) == {"AAA", "BBB"} and {b.ts.date() for b in older["AAA"]} == {d1}
+        assert set(older) == {"AAA", "BBB", "CCC"} and {b.ts.date() for b in older["AAA"]} == {d1}
         assert older["AAA"][0] == data["AAA"][0] and len(older["AAA"]) == 75  # bars survive the round trip
         merged = archive.merge(older, {"AAA": data["AAA"][75:]})
         assert len(merged["AAA"]) == len(data["AAA"]) and merged["AAA"] == sorted(merged["AAA"], key=lambda b: b.ts)

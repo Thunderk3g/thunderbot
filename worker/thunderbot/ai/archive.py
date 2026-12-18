@@ -44,18 +44,22 @@ def unpack_day(day: date, packed: dict[str, list[list[float]]]) -> dict[str, lis
 def save(store: Any, data: dict[str, list[Candle]], interval_minutes: int = 5, now: datetime | None = None) -> list[str]:
     """Write every finished day in ``data`` that the archive does not have yet. Returns the days written."""
     now = now or now_ist()
-    have = {str(r.get("day")) for r in _rows(store, limit=400, columns_only=True)}
+    have = {str(r.get("day"))[:10]: int(r.get("symbols") or 0) for r in _rows(store, limit=400, columns_only=True)}
     days = sorted({b.ts.date() for bars in data.values() for b in bars})
     written = []
     for d in days:
         finished = d < now.date() or (d == now.date() and now.hour * 60 + now.minute >= 15 * 60 + 35)
-        if not finished or d.isoformat() in have:
+        if not finished:
             continue
         packed = pack_day(data, d)
         if len(packed) < max(1, len(data) // 2):
             continue  # a day most symbols are missing from is a feed gap, not a trading day worth keeping
+        if d.isoformat() in have and have[d.isoformat()] >= len(packed):
+            continue  # kept already, with at least as many stocks; a wider run rewrites the day (an upsert on day)
         try:
-            store.insert(TABLE, {"day": d.isoformat(), "interval_minutes": interval_minutes, "symbols": len(packed), "bars": packed})
+            # "id" keys the row in the local journal; Supabase's table has no id column and the store drops it.
+            store.insert(TABLE, {"id": f"bars-{d.isoformat()}", "day": d.isoformat(), "interval_minutes": interval_minutes,
+                                 "symbols": len(packed), "bars": packed})
             written.append(d.isoformat())
         except Exception as e:  # the archive is an aid; a failure must not sink the training run
             log.warning("could not archive %s: %s", d, e)
@@ -90,4 +94,4 @@ def _rows(store: Any, limit: int, columns_only: bool = False) -> list[dict[str, 
     except Exception as e:  # no table yet (migration not applied) reads as an empty archive
         log.info("no bar archive: %s", e)
         return []
-    return [{"day": r.get("day")} for r in rows] if columns_only else rows
+    return [{"day": r.get("day"), "symbols": r.get("symbols")} for r in rows] if columns_only else rows
