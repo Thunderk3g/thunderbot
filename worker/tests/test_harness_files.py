@@ -12,7 +12,7 @@ from thunderbot.harness import DEFAULT_DIR, HarnessError
 
 # The prompts as they were when they lived in the code, by SHA-256. The shipped harness must reproduce them.
 ORIGINAL_PROMPTS = {
-    "trader": "fc001fe8174cc68b2ecd089a21d3628b258a6236cfc9a99fd69ea3e4f33422c2",
+    "trader": "5d5e68bb4265d50ebd0c80d404088b34300ae6f1043cbddfa08d0a3778cec18b",
     "signal_reviewer": "09344a54730d186f5eb30b5ad505a121b931a714d0add0429b6f1e32bb7608d8",
     "rebalance_reviewer": "563a03e515b12a7a9f960fac1f01bda18f8c6bb025b2dbe4041ebb4bd4f0a5f5",
     "day_reviewer": "46e6ca7374e32b4665f9a1405beffa7ba9f053e4b62395adc97692431108b2ff",
@@ -65,9 +65,9 @@ def test_a_directory_harness_is_used_and_any_edit_changes_its_id(copy):
     first = harness.current()
     assert first.source == "directory" and first.path == str(copy)
     assert first.id == harness.load(None).id  # an untouched copy is the same harness
-    edit(copy / "roles" / "trader.md", "Most days deserve few trades.", "Most days deserve no trades at all.")
+    edit(copy / "roles" / "trader.md", "take the clearly better setups of the day.", "take only the single best setup of the day.")
     second = harness.current()  # re-read because the file changed
-    assert second.id != first.id and "no trades at all" in second.prompt("trader")
+    assert second.id != first.id and "the single best setup" in second.prompt("trader")
     edit(copy / "policy.toml", 'mode = "journal_only"', 'mode = "inject"')
     third = harness.current()
     assert third.memory_mode == "inject" and third.id not in (first.id, second.id)
@@ -98,7 +98,7 @@ def test_policy_limits_apply_and_cannot_pass_the_ceilings(copy):
     ("policy.toml", "# max_leverage = 1.0", "max_leverage = 20", "policy.toml [risk] max_leverage"),
     ("policy.toml", "# capital = 100000", "live_trading_enabled = true", "policy.toml [risk] live_trading_enabled"),
     ("plans/investing.toml", 'plan = "core_mix"', 'plan = "yolo"', "plans/investing.toml plan"),
-    ("plans/desk.toml", "min_stop_pct = 0.8", "min_stop_pct = 0.0", "plans/desk.toml [params] min_stop_pct"),
+    ("plans/desk.toml", "min_stop_pct = 1.5", "min_stop_pct = 0.0", "plans/desk.toml [params] min_stop_pct"),
 ])
 def test_a_bad_edit_is_refused_by_name(copy, path, old, new, names):
     edit(copy / path, old, new)

@@ -51,7 +51,7 @@ MIN_N_MIN = 30  # a gate cannot be set to promote on fewer scored setups than th
 RISK_KEYS = ("capital", "risk_per_trade_pct", "max_daily_loss_pct", "max_open_positions", "max_trades_per_day",
              "max_leverage", "max_position_notional_pct", "max_stop_distance_pct")
 GATE_DEFAULTS: dict[str, Any] = {"alpha": 0.05, "n_min": 100, "r_bounds": [-2.0, 4.0], "max_call_cost_r": 0.5,
-                                 "demote_cum_r": -5.0}
+                                 "demote_cum_r": -5.0, "min_takes": 30, "min_take_days": 10}
 
 
 class HarnessError(ValueError):
@@ -201,6 +201,10 @@ def _check_gates(gates: dict[str, Any], problems: list[str]) -> None:
             _number(problems, f"{where} max_call_cost_r", g["max_call_cost_r"], 0, 5)
         if "demote_cum_r" in g:
             _number(problems, f"{where} demote_cum_r", g["demote_cum_r"], -1000, 0)
+        if "min_takes" in g:
+            _number(problems, f"{where} min_takes", g["min_takes"], 10, 100_000, "at least 10 setups the role let through")
+        if "min_take_days" in g:
+            _number(problems, f"{where} min_take_days", g["min_take_days"], 3, 10_000, "at least 3 days with a take")
         if "r_bounds" in g:
             b = g["r_bounds"]
             if not (isinstance(b, list) and len(b) == 2 and all(isinstance(x, (int, float)) and not isinstance(x, bool) for x in b)
@@ -250,7 +254,7 @@ def _check_plans(plans: dict[str, dict[str, Any]], problems: list[str]) -> None:
         if not isinstance(p, dict):
             problems.append("plans/desk.toml [params]: must be a table")
         else:
-            bounds = {"strict": (0, 1), "min_stop_pct": (0.1, 5.0), "min_prob": (0.0, 1.0)}
+            bounds = {"strict": (0, 1), "min_stop_pct": (0.1, 5.0), "min_prob": (0.0, 1.0), "with_index": (0, 1)}
             for k, v in p.items():
                 if k not in bounds:
                     problems.append(f"plans/desk.toml [params] {k}: not a desk setting; choose from {', '.join(bounds)}")

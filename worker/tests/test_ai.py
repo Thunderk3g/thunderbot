@@ -137,7 +137,7 @@ class TestTraining:
         assert report["verdict"] == "edge_supported" and report["oos"]["auc"] > 0.8
         assert report["oos"]["by_share"]["30"]["avg_r"] > report["oos"]["all"]["avg_r"]
         assert model["policy"]["strict"] is not None and model["policy"]["learn"] > 0
-        assert model["setup"]["min_stop_pct"] == 0.8 and report["oos"]["curve"]
+        assert model["setup"]["min_stop_pct"] == 1.5 and report["oos"]["curve"]
 
     def test_says_so_when_there_is_nothing_to_find(self):
         samples = _samples(signal=False)
@@ -283,7 +283,7 @@ class TestRunner:
     def test_takes_a_breakout_then_exits_at_the_target(self, desk):
         s, store, clock, make = desk
         t = ts(9, 45)
-        after = [bar(t, 101.5, 101.9, 101.3, 101.8), bar(t + timedelta(minutes=5), 101.8, 104.0, 101.7, 103.9)]
+        after = [bar(t, 101.5, 101.9, 101.3, 101.8), bar(t + timedelta(minutes=5), 101.8, 105.0, 101.7, 104.9)]
         llm = Take(size=0.5)
         runner, _ = make({"AAA": _day_bars(after), INDEX: flat_session(DAY, 25000.0)}, llm)
 
@@ -292,7 +292,7 @@ class TestRunner:
         st = store.get_control()[STATE_KEY]
         pos = st["positions"]["AAA"]
         assert pos["side"] == "BUY" and pos["entry"] == 101.5  # filled at the last price, no slippage configured
-        assert pos["stop"] == pytest.approx(101.5 * 0.992, abs=0.01)  # the 0.5% stop was widened to 0.8%
+        assert pos["stop"] == pytest.approx(101.5 * 0.985, abs=0.01)  # the 0.5% stop was widened to 1.5%
         full = int(100_000 * 0.01 / (pos["entry"] - pos["stop"]))
         assert pos["qty"] == pytest.approx(full * 0.5, abs=1)  # the LLM halved it
         ctx = llm.seen[0]
@@ -319,7 +319,7 @@ class TestRunner:
     def test_llm_skip_is_journalled_and_followed_to_its_outcome(self, desk):
         s, store, clock, make = desk
         t = ts(9, 45)
-        after = [bar(t, 101.5, 101.6, 100.0, 100.2)]  # would have stopped out
+        after = [bar(t, 101.5, 101.6, 99.5, 99.6)]  # would have stopped out
         runner, _ = make({"AAA": _day_bars(after)}, Take(approve=False))
         assert runner.tick()["entered"] == 0
         d = store.get_control()[DESK_KEY]["decisions"][0]
@@ -356,7 +356,7 @@ class TestRunner:
         runner, _ = make({"AAA": _day_bars(quiet)})
         runner.tick()
         assert "AAA" in store.get_control()[STATE_KEY]["positions"]
-        clock["now"] = ts(15, 10) + timedelta(seconds=10)  # several calls were missed; the 15:05 bar has closed
+        clock["now"] = ts(15, 20) + timedelta(seconds=10)  # several calls were missed; the 15:15 bar has closed
         runner.tick()
         st = store.get_control()[STATE_KEY]
         assert not st["positions"] and store.select("trades")[0]["exit_reason"] == "eod_flatten"
@@ -406,7 +406,7 @@ class TestStagesAndMemory:
     def _one_bar(self, desk, llm, after=None):
         s, store, clock, make = desk
         t = ts(9, 45)
-        after = after or [bar(t, 101.5, 101.6, 100.0, 100.2)]  # stops out on the next bar
+        after = after or [bar(t, 101.5, 101.6, 99.5, 99.6)]  # stops out on the next bar
         runner, _ = make({"AAA": _day_bars(after), INDEX: flat_session(DAY, 25000.0)}, llm)
         out = runner.tick()
         return out, store, clock, runner
@@ -424,15 +424,15 @@ class TestStagesAndMemory:
         assert store.select("signals")[0]["harness_id"] == harness.current_id()
         pos = store.get_control()[STATE_KEY]["positions"]["AAA"]
         full = min(int(100_000 * 0.01 / (pos["entry"] - pos["stop"])), int(100_000 / pos["entry"]))  # risk, then the notional cap
-        assert pos["qty"] == full == 985
+        assert pos["qty"] == full == 657
 
         clock["now"] = ts(9, 50) + timedelta(seconds=10)
         runner.tick()
         o = store.select("signal_outcomes")[0]
         assert o["llm_decision"] == "reject" and o["llm_role"] == "trader" and o["llm_stage"] == "shadow" and o["llm_w"] == 0.0
         assert o["harness_id"] == harness.current_id() and o["llm_cost_inr"] == 2.0 and o["llm_model"] == "fake-llm"
-        # 985 shares with a stop 0.81 away risk about Rs 800; charges take a little more than the stop did.
-        assert o["r_multiple"] == -1.0 and -1.3 < o["net_r"] < -1.0 and o["risk_inr"] == pytest.approx(985 * 0.81, abs=1)
+        # 657 shares with a stop 1.52 away risk about Rs 1,000; charges take a little more than the stop did.
+        assert o["r_multiple"] == -1.0 and -1.3 < o["net_r"] < -1.0 and o["risk_inr"] == pytest.approx(657 * 1.52, abs=2)
         assert not any(k.startswith("_") for k in o)  # working fields are not journalled
         assert store.get_control()[DESK_KEY]["stage"] == "shadow"
 
@@ -460,7 +460,7 @@ class TestStagesAndMemory:
         out, store, clock, runner = self._one_bar(desk, RoleTake(size=0.5))
         d = store.get_control()[DESK_KEY]["decisions"][0]
         assert d["said"] == "take" and d["asked_size"] == 0.5 and d["size"] == 1.0
-        assert store.get_control()[STATE_KEY]["positions"]["AAA"]["qty"] == 985  # full size, not half
+        assert store.get_control()[STATE_KEY]["positions"]["AAA"]["qty"] == 657  # full size, not half
 
     def test_lessons_are_journalled_and_only_injected_when_the_harness_says_so(self, desk, tmp_path, monkeypatch):
         import shutil
@@ -613,3 +613,49 @@ def test_day_review_rows_fit_a_free_tier():
     assert {r["symbol"] for r in rows[1:]} == {f"S{i}" for i in range(51, 60)}  # then the biggest movers
     assert all("prob" not in r and "flags" not in r for r in rows)  # empty fields are dropped
     assert compact_rows(taken) == [{"t": "09:40", "symbol": "A", "verdict": "take", "r": -1.0}]
+
+
+class TestArchive:
+    def test_days_are_kept_and_read_back_beyond_the_feed_window(self, tmp_path):
+        from thunderbot.ai import archive
+
+        store = CompositeStore(SQLiteStore(tmp_path / "j.sqlite3"))
+        d1, d2, d3 = DAY - timedelta(days=2), DAY - timedelta(days=1), DAY
+        data = {"AAA": flat_session(d1) + flat_session(d2) + flat_session(d3)[:10], "BBB": flat_session(d1, 50.0) + flat_session(d2, 50.0)}
+        now = datetime.combine(d3, datetime.min.time(), tzinfo=IST).replace(hour=11)
+        assert archive.save(store, data, now=now) == [d1.isoformat(), d2.isoformat()]  # today is not over: not kept
+        assert archive.save(store, data, now=now) == []  # each day once
+        older = archive.load_older(store, before=d2)
+        assert set(older) == {"AAA", "BBB"} and {b.ts.date() for b in older["AAA"]} == {d1}
+        assert older["AAA"][0] == data["AAA"][0] and len(older["AAA"]) == 75  # bars survive the round trip
+        merged = archive.merge(older, {"AAA": data["AAA"][75:]})
+        assert len(merged["AAA"]) == len(data["AAA"]) and merged["AAA"] == sorted(merged["AAA"], key=lambda b: b.ts)
+
+
+def test_gap_fade_bets_against_a_large_gap_that_has_not_filled():
+    from thunderbot.strategy.gap_fade import GapFade
+
+    prior = flat_session(DAY - timedelta(days=1), price=100.0)
+    t0 = ts(9, 15)
+    up = [bar(t0, 103.0, 103.4, 102.6, 103.2), bar(t0 + timedelta(minutes=5), 103.2, 103.5, 102.8, 103.0),
+          bar(t0 + timedelta(minutes=10), 103.0, 103.1, 102.5, 102.7)]
+    sig = GapFade().on_bar("AAA", up, prior)
+    assert sig.side is Side.SELL and sig.target == 100.0 and sig.stop > 103.5 and sig.entry == 102.7
+    filled = up[:2] + [bar(t0 + timedelta(minutes=10), 103.0, 103.1, 100.5, 100.8)]  # 73% of the gap already gone
+    assert GapFade().on_bar("AAA", filled, prior) is None
+    small = [bar(b.ts, b.open - 2, b.high - 2, b.low - 2, b.close - 2) for b in up]  # a 1% gap: not enough
+    assert GapFade().on_bar("AAA", small, prior) is None
+
+
+def test_against_the_index_setups_are_held_back():
+    from thunderbot.strategy.ai import AIEnsemble, AIParams
+
+    session = breakout_session()  # an upside breakout
+    falling = [bar(b.ts, 25000 - 20 * i, 25000 - 20 * i + 5, 25000 - 20 * i - 30, 25000 - 20 * (i + 1)) for i, b in enumerate(session)]
+    strat = AIEnsemble(AIParams())
+    strat.observe_index(falling)
+    cands = strat.candidates("AAA", session, flat_session(DAY - timedelta(days=1)))
+    assert cands and not cands[0].taken and cands[0].why_not == "against the Nifty's move today"
+    off = AIEnsemble(AIParams(with_index=0))
+    off.observe_index(falling)
+    assert off.candidates("AAA", session, flat_session(DAY - timedelta(days=1)))[0].taken

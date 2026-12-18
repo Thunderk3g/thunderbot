@@ -11,7 +11,7 @@ from collections.abc import Sequence
 from ..indicators import atr, ema, rsi, session_vwap
 from ..models import Candle, Signal
 
-GENERATORS = ("orb", "vwap_reversion", "ema_pullback", "momentum")
+GENERATORS = ("orb", "vwap_reversion", "ema_pullback", "momentum", "gap_fade")
 
 FEATURES: tuple[str, ...] = (
     "mins", "dow",

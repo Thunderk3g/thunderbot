@@ -81,7 +81,7 @@ export type AIDesk = {
   stats: { realized: number; unrealized: number; trades: number; wins: number; losses: number; costs: number; halted: boolean; halt_reason: string; setups: number };
   curve: [string, number][]; llm: { on: boolean; provider: string; model: string | null };
   limits: { capital: number; risk_per_trade_pct: number; max_daily_loss_pct: number; max_open_positions: number; max_trades_per_day: number; entry_window: string; flatten_at: string };
-  params: { strict?: number; min_prob?: number; min_stop_pct?: number }; universe: number; feed_error: string | null;
+  params: { strict?: number; min_prob?: number; min_stop_pct?: number; with_index?: number }; universe: number; feed_error: string | null;
   harness_id?: string; memory_mode?: "journal_only" | "inject"; stage?: "shadow" | "active";
 };
 export type GroupStats = { n: number; win_pct: number | null; avg_r: number | null; total_r: number; t: number | null; floor?: number };
@@ -106,7 +106,7 @@ export type AIMemory = {
 export type AIDay = { day: string; net: number; trades: number; wins: number; costs: number; setups: number };
 
 export type Control = {
-  ai_desk?: AIDesk; ai_params?: { strict?: number; min_prob?: number; min_stop_pct?: number }; ai_model?: ModelSummary | null; ai_memory?: AIMemory; ai_history?: AIDay[]; intraday_enabled?: boolean;
+  ai_desk?: AIDesk; ai_params?: { strict?: number; min_prob?: number; min_stop_pct?: number; with_index?: number }; ai_model?: ModelSummary | null; ai_memory?: AIMemory; ai_history?: AIDay[]; intraday_enabled?: boolean;
   kill_switch?: boolean; paused?: boolean; trading_enabled?: boolean; login_confirmed_for?: string; heartbeat?: Heartbeat;
   effective_settings?: EffectiveSettings; settings_overrides?: Record<string, unknown>; strategy_catalog?: StrategyInfo[];
   daily_catalog?: DailyStrategy[]; invest_settings?: { strategy: string; params: Record<string, number> };

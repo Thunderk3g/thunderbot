@@ -5,9 +5,16 @@ engine carries on as if it had said "take at full size". In **active** its answe
 starts where ``gates.toml`` says (shadow, for the roles scored here) and moves on evidence alone.
 
 Every setup a role was asked about is followed to its outcome whether or not it was traded, so its
-marginal value can be computed exactly, setup by setup, against doing nothing::
+value can be computed exactly, setup by setup. It is scored on selection within each day::
 
-    delta_i = (w_i - 1) * R_i - c_i
+    delta_i = (w_i - w_day) * R_i - c_i
+
+where ``w_day`` is the average weight the role gave that day's setups. The obvious alternative, scoring
+against "take everything" with ``(w_i - 1) * R_i``, pays a role for vetoing whenever the setups lose on
+average: a role that skips everything then looks skilful while it has told nothing apart. Splitting the
+two, ``(w_i - 1) R_i = (w_day - 1) R_i + (w_i - w_day) R_i``: the first part is coverage (how much it
+trades), the second is selection (which ones). Only selection is evidence of skill. Coverage is still
+tracked, and an active role whose answers cost too much against taking everything is demoted.
 
 - ``w_i`` is the share of normal size the role asked for: 1 to leave the trade alone, 0 for a veto
   (or for an approval below the confidence the engine requires, or a failed call that skips the trade).
@@ -15,13 +22,19 @@ marginal value can be computed exactly, setup by setup, against doing nothing::
   the risk limits would have given it. It is clipped to the range in ``gates.toml``.
 - ``c_i`` is what the call cost, in the same units, capped as ``gates.toml`` says.
 
-Vetoing a loser of -1R scores +1R; vetoing a winner of +2R scores -2R; leaving a setup alone scores
--c. The average of ``delta`` is what the role is worth per setup. It is wrapped in a confidence
+Vetoing the day's loser and keeping its winner scores positive; vetoing the winner and keeping the
+loser scores negative; giving every setup of a day the same answer scores -c. The average of ``delta``
+is what the role's choices are worth per setup. It is wrapped in a confidence
 sequence (``stats.confseq``) that stays valid however often it is looked at, so the stage can change
 the moment a bound crosses zero without the usual penalty for peeking.
 
-- shadow -> active when there are at least ``n_min`` scored setups and the lower bound is above zero.
-- active -> shadow when the upper bound is below zero, or the running total is below ``demote_cum_r``.
+- shadow -> active when there are at least ``n_min`` scored setups, at least ``min_takes`` takes on
+  ``min_take_days`` days (a role that never lets anything through has shown nothing), and the lower
+  bound is above zero.
+- active -> shadow when the upper bound is below zero, or its answers have cost more than
+  ``demote_cum_r`` in total against taking everything.
+
+A day is scored once it is over (after 15:30 IST), when every setup of that day has an outcome.
 
 Only forward paper and live decisions are scored. Replays and backtests never are: a model has read
 the past. Scores are kept per ``(role, harness_id)``, so editing a prompt starts a new record and two
@@ -31,6 +44,8 @@ harnesses can be compared on the same days.
 from __future__ import annotations
 
 import logging
+from collections import defaultdict
+from datetime import time
 from typing import Any
 
 from ..clock import now_ist
@@ -70,23 +85,33 @@ def asked_weight(decision: Any, min_confidence: float) -> float:
     return min(max(float(decision.size_multiplier), 0.0), 1.0)
 
 
-def delta(w: float, net_r: float, cost_r: float, gate: dict[str, Any]) -> float:
+DAY_CLOSED = time(15, 30)
+
+
+def _clip(net_r: float, gate: dict[str, Any]) -> float:
     lo, hi = gate["r_bounds"]
-    r = min(max(net_r, lo), hi)
+    return min(max(float(net_r), lo), hi)
+
+
+def delta(w: float, net_r: float, cost_r: float, gate: dict[str, Any], w_day: float = 1.0) -> float:
+    """What one answer was worth. With ``w_day`` (the role's average weight that day) it is the selection
+    score; with the default of 1 it is the value against taking everything at full size."""
     c = min(max(cost_r, 0.0), float(gate["max_call_cost_r"]))
-    return (min(max(w, 0.0), 1.0) - 1.0) * r - c
+    return (min(max(w, 0.0), 1.0) - min(max(w_day, 0.0), 1.0)) * _clip(net_r, gate) - c
 
 
 def delta_bounds(gate: dict[str, Any]) -> tuple[float, float]:
+    """The range of the selection score: |w - w_day| <= 1, times R clipped to ``r_bounds``, less the cost cap."""
     lo, hi = gate["r_bounds"]
-    return -float(hi) - float(gate["max_call_cost_r"]), -float(lo)
+    span = max(-float(lo), float(hi))
+    return -span - float(gate["max_call_cost_r"]), span
 
 
 def _fresh(role: str, harness_id: str, gate: dict[str, Any]) -> dict[str, Any]:
     lo, hi = delta_bounds(gate)
     return {"role": role, "harness_id": harness_id, "cs": ConfidenceSequence(lo, hi, float(gate["alpha"])).state(),
-            "cum": 0.0, "cost_r": 0.0, "vetoes": 0, "shrinks": 0, "series": [], "watermark": "", "seen": [],
-            "first": None, "last": None}
+            "cum": 0.0, "cum_vs_all": 0.0, "cost_r": 0.0, "vetoes": 0, "shrinks": 0, "takes": 0, "take_days": [],
+            "days": [], "series": [], "first": None, "last": None}
 
 
 def _thin(series: list[dict[str, float]]) -> list[dict[str, float]]:
@@ -96,19 +121,24 @@ def _thin(series: list[dict[str, float]]) -> list[dict[str, float]]:
     return keep if keep[-1] is series[-1] else keep + [series[-1]]
 
 
-def _verdict(n: int, n_min: int, mean: float, lower: float, upper: float) -> tuple[str, str, int | None]:
+def _verdict(n: int, n_min: int, mean: float, lower: float, upper: float, takes: int = 0, take_days: int = 0,
+             min_takes: int = 0, min_days: int = 0) -> tuple[str, str, int | None]:
     if n and upper < 0:
-        return "drag", (f"Net drag: over {n} setups this role cost {mean:+.2f}R a setup, and even the upper bound "
+        return "drag", (f"Net drag: over {n} setups this role's choices cost {mean:+.2f}R a setup, and even the upper bound "
                         f"({upper:+.2f}R) is below zero. It is kept in shadow."), None
     if n < n_min:
         left = n_min - n
         return "too_few", (f"Too few to judge: {n} of the {n_min} scored setups needed, so {left} more to go."
                            if n else f"Nothing scored yet. It needs {n_min} setups it was asked about."), left
+    if takes < min_takes or take_days < min_days:
+        return "too_few_takes", (f"Too few takes to judge: it let through {takes} of {n} setups, on {take_days} days. A role is "
+                                 f"judged on what it picks, so it needs {min_takes} takes on {min_days} days. Saying no to "
+                                 "everything shows nothing, even on days when every setup loses."), max(min_takes - takes, 0)
     if lower > 0:
-        return "proven", (f"Proven: over {n} setups this role added {mean:+.2f}R a setup after its own cost, and the "
-                          f"lower bound ({lower:+.2f}R) is above zero."), None
-    return "inconclusive", (f"Inconclusive after {n} setups: the average is {mean:+.2f}R a setup, but the range runs from "
-                            f"{lower:+.2f}R to {upper:+.2f}R and still includes zero."), None
+        return "proven", (f"Proven: over {n} setups this role's picks beat its own skips by {mean:+.2f}R a setup after its "
+                          f"own cost, and the lower bound ({lower:+.2f}R) is above zero."), None
+    return "inconclusive", (f"Inconclusive after {n} setups: its picks beat its skips by {mean:+.2f}R a setup, but the range runs "
+                            f"from {lower:+.2f}R to {upper:+.2f}R and still includes zero."), None
 
 
 def _view(st: dict[str, Any], h: Harness, stage: str, change: dict[str, Any] | None) -> dict[str, Any]:
@@ -116,12 +146,15 @@ def _view(st: dict[str, Any], h: Harness, stage: str, change: dict[str, Any] | N
     gate = h.gate(role)
     b = ConfidenceSequence.from_state(st["cs"]).bound
     n = b.n
-    verdict, text, needs = _verdict(n, int(gate["n_min"]), b.mean, b.lower, b.upper)
+    verdict, text, needs = _verdict(n, int(gate["n_min"]), b.mean, b.lower, b.upper, int(st.get("takes", 0)),
+                                    len(st.get("take_days") or []), int(gate["min_takes"]), int(gate["min_take_days"]))
     return {
         "role": role, "label": h.roles[role].label, "harness_id": st["harness_id"], "stage": stage, "n": n,
         "n_min": int(gate["n_min"]), "alpha": float(gate["alpha"]),
         "mean": round(b.mean, 4) if n else None, "lower": round(b.lower, 4) if n else None, "upper": round(b.upper, 4) if n else None,
-        "cum": round(st["cum"], 3), "cost_r": round(st["cost_r"], 4), "vetoes": st["vetoes"], "shrinks": st["shrinks"],
+        "cum": round(st["cum"], 3), "cum_vs_all": round(st.get("cum_vs_all", 0.0), 3), "cost_r": round(st["cost_r"], 4),
+        "vetoes": st["vetoes"], "shrinks": st["shrinks"], "takes": int(st.get("takes", 0)), "take_days": len(st.get("take_days") or []),
+        "min_takes": int(gate["min_takes"]), "min_take_days": int(gate["min_take_days"]), "days": len(st.get("days") or []),
         "verdict": verdict, "verdict_text": text, "needs": needs, "series": st["series"], "last_change": change,
     }
 
@@ -136,36 +169,53 @@ def evaluate(store: Any, h: Harness | None = None) -> dict[str, Any]:
     states: dict[str, dict[str, Any]] = dict(control.get(STATE_KEY) or {})
     stages: dict[str, dict[str, Any]] = dict(control.get(STAGES_KEY) or {})
     rows = store.select("signal_outcomes", None, order="created_at", desc=True, limit=SCAN)
-    rows = sorted(rows, key=lambda r: (str(r.get("created_at") or ""), str(r.get("id") or "")))
-    touched = False
+    now = now_ist()
+    today = now.date().isoformat()
+    # Group each role's scorable answers by day: a day's average weight is the yardstick for its answers.
+    by_day: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
     for row in rows:
         role, hid = row.get("llm_role"), row.get("harness_id")
         if role not in DECISION_ROLES or not hid or row.get("mode") == "replay":
             continue
         if row.get("net_r") is None or row.get("llm_w") is None:
             continue  # it could not have been filled at any size, so there is nothing to compare
-        key = f"{role}:{hid}"
+        if not h.gate(role).get("scored"):
+            continue
+        day = str(row.get("signal_ts") or row.get("created_at") or "")[:10]
+        if not day or (day >= today and not (day == today and now.time() >= DAY_CLOSED)):
+            continue  # the day is not over: some of its setups may not have an outcome yet
+        by_day[(f"{role}:{hid}", day)].append(row)
+    touched = False
+    for (key, day), day_rows in sorted(by_day.items(), key=lambda kv: kv[0][1]):
+        role, hid = key.split(":", 1)
         gate = h.gate(role)
-        if not gate.get("scored"):
-            continue
-        st = states.get(key) or _fresh(role, hid, gate)
-        at, rid = str(row.get("created_at") or ""), str(row.get("id") or "")
-        if at < st["watermark"] or rid in st["seen"]:
-            continue
-        risk = float(row.get("risk_inr") or 0)
-        cost_r = float(row.get("llm_cost_inr") or 0) / risk if risk > 0 else 0.0
-        w = float(row["llm_w"])
-        d = delta(w, float(row["net_r"]), cost_r, gate)
+        st = states.get(key)
+        if st is None or "days" not in st:  # new, or kept by an older version that scored against take-everything
+            st = _fresh(role, hid, gate)
+        if day in st["days"]:
+            continue  # each day is scored once
+        day_rows = sorted(day_rows, key=lambda r: (str(r.get("created_at") or ""), str(r.get("id") or "")))
+        ws = [min(max(float(r["llm_w"]), 0.0), 1.0) for r in day_rows]
+        w_day = sum(ws) / len(ws)
         cs = ConfidenceSequence.from_state(st["cs"])
-        b = cs.add(d)
+        b = None
+        for r, w in zip(day_rows, ws):
+            risk = float(r.get("risk_inr") or 0)
+            cost_r = float(r.get("llm_cost_inr") or 0) / risk if risk > 0 else 0.0
+            d = delta(w, float(r["net_r"]), cost_r, gate, w_day=w_day)
+            b = cs.add(d)
+            st["cum"] += d
+            st["cum_vs_all"] += delta(w, float(r["net_r"]), cost_r, gate)
+            st["cost_r"] += min(max(cost_r, 0.0), float(gate["max_call_cost_r"]))
+            st["vetoes"] += w == 0
+            st["shrinks"] += 0 < w < 1
+            st["takes"] += w > 0
+        if any(w > 0 for w in ws) and day not in st["take_days"]:
+            st["take_days"] = st["take_days"] + [day]
         st["cs"] = cs.state()
-        st["cum"] += d
-        st["cost_r"] += min(max(cost_r, 0.0), float(gate["max_call_cost_r"]))
-        st["vetoes"] += w == 0
-        st["shrinks"] += 0 < w < 1
+        st["days"] = (st["days"] + [day])[-400:]
         st["series"] = _thin(st["series"] + [{"n": b.n, "mean": round(b.mean, 4), "lower": round(b.lower, 4), "upper": round(b.upper, 4)}])
-        st["seen"] = (st["seen"] if at == st["watermark"] else []) + [rid]
-        st["watermark"] = at
+        at = str(day_rows[-1].get("created_at") or day)
         st["first"] = st["first"] or at
         st["last"] = at
         states[key] = st
@@ -181,13 +231,15 @@ def evaluate(store: Any, h: Harness | None = None) -> dict[str, Any]:
         stage = stage_of({STAGES_KEY: stages}, role, h)
         b = ConfidenceSequence.from_state(st["cs"]).bound
         new, why = stage, ""
-        if stage == "shadow" and b.n >= int(gate["n_min"]) and b.lower > 0:
-            new, why = "active", (f"{b.n} scored setups, lower bound {b.lower:+.3f}R above zero "
-                                  f"(average {b.mean:+.3f}R a setup after its own cost)")
+        enough_takes = st.get("takes", 0) >= int(gate["min_takes"]) and len(st.get("take_days") or []) >= int(gate["min_take_days"])
+        if stage == "shadow" and b.n >= int(gate["n_min"]) and enough_takes and b.lower > 0:
+            new, why = "active", (f"{b.n} scored setups and {st['takes']} takes, lower bound {b.lower:+.3f}R above zero "
+                                  f"(its picks beat its skips by {b.mean:+.3f}R a setup after its own cost)")
         elif stage == "active" and b.n and b.upper < 0:
             new, why = "shadow", f"upper bound {b.upper:+.3f}R below zero after {b.n} scored setups"
-        elif stage == "active" and st["cum"] < float(gate["demote_cum_r"]):
-            new, why = "shadow", f"it has cost {st['cum']:+.2f}R in total, past the limit of {float(gate['demote_cum_r']):+.1f}R"
+        elif stage == "active" and st.get("cum_vs_all", 0.0) < float(gate["demote_cum_r"]):
+            new, why = "shadow", (f"its answers have cost {st['cum_vs_all']:+.2f}R in total against taking everything, past the "
+                                  f"limit of {float(gate['demote_cum_r']):+.1f}R")
         change = (stages.get(role) or {}).get("change") if (stages.get(role) or {}).get("harness_id") == h.id else None
         if new != stage:
             change = {"at": now_ist().isoformat(), "from": stage, "to": new, "why": why}
@@ -195,7 +247,7 @@ def evaluate(store: Any, h: Harness | None = None) -> dict[str, Any]:
             store.set_control(STAGES_KEY, stages)
             _event(store, "role_stage", f"{h.roles[role].label} moved from {stage} to {new}: {why}", role=role,
                         harness_id=h.id, n=b.n, mean=round(b.mean, 4), lower=round(b.lower, 4), upper=round(b.upper, 4),
-                        cum=round(st["cum"], 3))
+                        cum=round(st["cum"], 3), takes=int(st.get("takes", 0)))
             stage = new
         out_roles.append(_view(st, h, stage, change))
     # Earlier harnesses that were scored, newest first, so two can be compared on their own forward days.
@@ -207,7 +259,8 @@ def evaluate(store: Any, h: Harness | None = None) -> dict[str, Any]:
     lo, hi = h.gate("trader")["r_bounds"]
     result = {
         "updated_at": now_ist().isoformat(), "roles": out_roles,
-        "note": (f"Only forward paper and live decisions are scored; replays and backtests never are. Before scoring, R is "
+        "note": (f"A role is scored on which setups it picks within each day, not on how many it skips, so a constant answer "
+                 f"scores zero. Only forward paper and live decisions are scored; replays and backtests never are. Before scoring, R is "
                  f"clipped to {lo:g} to {hi:g} and a call's cost is capped at {h.gate('trader')['max_call_cost_r']:g}R. "
                  "The range is valid at every look, so checking it daily does not weaken it."),
     }

@@ -6,6 +6,37 @@ through Groww need one more machine; see [Going live](#going-live).
 
 ![The AI desk](screenshots/ai-desk.png)
 
+## What changed on 18 December 2026
+
+Eighteen days of paper trading (934 setups) and a research pass (`reports/Making the intraday desk profitable.md`)
+showed the setups have no edge before costs: -0.04R gross against about 0.29R of charges and slippage at a
+0.8% stop. These changes follow from that:
+
+- **The LLM is scored on what it picks, not on how much it skips.** Its score is now `(w - w_day) x R - c`:
+  how the setups it takes compare with the ones it skips that day. Skipping everything scores zero, and it
+  needs 30 takes on 10 days before it can gain any say. Under the old score a role that skipped everything
+  looked skilful whenever setups lost, and would have been promoted. See `docs/harness.md`.
+- **The trader no longer sees the model's overall track record.** When that record says nothing has been
+  profitable, skipping every setup is the only sensible answer, and the answers say nothing about the setup
+  in front of it.
+- **Stops are at least 1.5% away** (was 0.8%), which cuts the cost of a trade from about 0.29R to 0.19R.
+- **Setups against the Nifty's move so far today are skipped.** They were the worst slice in both the
+  backtest (-0.37R vs -0.13R) and live (-0.43R vs -0.27R). Switch off with `with_index = 0`.
+- **The desk flattens at 15:15** (was 15:05), the latest allowed before Groww's square-off.
+- **A fifth setup: the opening-gap fade.** It fades a stock that opened 2% or more from the previous close
+  and has not filled most of the gap by 09:30. On 40 days of Nifty 100 bars it was close to break-even after
+  costs (-0.05R over 117 setups), the best of the five, and not yet evidence of an edge.
+- **The desk watches the Nifty 100** (was 24 names), so rarer setups such as large gaps show up at all.
+- **Every training run keeps the bars it fetched** in a `bar_archive` table, so the model's history grows
+  past the 60 days Yahoo serves.
+- **The model's report tests its picks against chance the way the desk trades**: against picking the same
+  number of setups at random on each day, with a range from resampling whole days. On the Nifty 100 the
+  picks were no better than chance (p = 0.31).
+
+Strict mode stays the right setting: it trades only a score level that has been profitable, and none has.
+The report's decisive next step needs money: a month of Groww's API (about Rs 499) to download 5-minute
+bars back to 2020, which would test each setup on about 1,400 days instead of 40.
+
 ## What it found on its first run
 
 Read this before anything else. On 12 November 2026 the desk was trained on every setup its four
@@ -88,7 +119,7 @@ Nothing new to deploy: the desk runs inside `/api/worker` on each scheduled call
    The same thing can still be done with environment variables where the worker runs: `LLM_API_KEY`,
    `LLM_BASE_URL` (for example `https://api.x.ai/v1` or `https://api.groq.com/openai/v1`) and `LLM_MODEL`.
    A key saved in Setup takes precedence. `TB_LLM_ENABLED=false` switches the LLM off while leaving the
-   key in place. `TB_AI_SYMBOLS` changes the stocks watched (the default is 24 liquid Nifty 50 names).
+   key in place. `TB_AI_SYMBOLS` changes the stocks watched (the default is the Nifty 100).
 3. Open the dashboard's **Desk** and press **Start paper trading**. The first call trains a model (under a
    minute). Risk limits are under **Setup → Desk limits**.
 
@@ -128,6 +159,6 @@ above are yours to turn.
 |---|---|
 | "No LLM connected" | No key is saved in Setup and the three `LLM_*` variables are not all set where the worker runs. |
 | Every decision says "LLM error" | Wrong key, base URL or model id; the message is in the tape row. |
-| No setups all day | Normal on quiet days. The generators fire a few dozen times a day across 24 stocks; the floor passes about a third. |
+| No setups all day | Normal on quiet days. The generators fire a couple of hundred times a day across the Nifty 100; in Strict mode none pass until a score level has been profitable. |
 | "No prices from Yahoo" | Yahoo refused the function's address for a while. The desk tries again on the next bar. |
 | The model card says training failed | Open Activity for the error. Fewer than 20 trading days of history, or Yahoo returned nothing. |

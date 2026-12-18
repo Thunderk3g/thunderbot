@@ -24,7 +24,7 @@ const REGIME: Record<string, string> = {
   trend_up: "Trending up", trend_down: "Trending down", quiet_range: "Quiet range", choppy: "Choppy", unknown: "No read yet",
 };
 const SETUP: Record<string, string> = {
-  orb: "Opening-range breakout", vwap_reversion: "VWAP reversion", ema_pullback: "EMA pullback", momentum: "Momentum burst",
+  orb: "Opening-range breakout", vwap_reversion: "VWAP reversion", ema_pullback: "EMA pullback", momentum: "Momentum burst", gap_fade: "Opening-gap fade",
 };
 const FEATURE: Record<string, string> = {
   mins: "Time of day", dow: "Day of week", ret_1: "Last bar's move", ret_3: "15-minute move", ret_6: "30-minute move",
@@ -55,7 +55,7 @@ const STATUS_SENTENCE: Record<AIDesk["status"], string> = {
   no_prices: "The desk has no prices from Yahoo",
 };
 const NOT_LLM = new Set(["", "model", "desk", "risk limits"]);
-const SHORT: Record<string, string> = { orb: "Breakout", vwap_reversion: "Reversion", ema_pullback: "Pullback", momentum: "Momentum" };
+const SHORT: Record<string, string> = { orb: "Breakout", vwap_reversion: "Reversion", ema_pullback: "Pullback", momentum: "Momentum", gap_fade: "Gap fade" };
 const plural = (n: number, w: string) => `${n} ${w}${n === 1 ? "" : "s"}`;
 
 type Go = (to: string) => void;
@@ -234,7 +234,7 @@ function Scorecard({ control, strict, onLearn }: { control?: LiveState["control"
         <div className="score">
           <span className="score-q">Can the model pick winners?</span>
           <b>{model?.auc != null ? (model.auc >= 0.55 ? "A little" : "Barely") : "–"}</b>
-          <span className="score-a">{model ? <>Its best-scored 30% made {sign(best)}R a trade against {sign(all)}R for taking everything{lift !== null ? ` (${sign(lift, 2)}R better)` : ""}. A trade needs about +0.3R just to cover costs.</> : "Not trained yet."}</span>
+          <span className="score-a">{model ? <>Its best-scored 30% made {sign(best)}R a trade against {sign(all)}R for taking everything{lift !== null ? ` (${sign(lift, 2)}R better)` : ""}. A trade needs about +0.2R just to cover costs at a 1.5% stop.</> : "Not trained yet."}</span>
         </div>
         <div className="score">
           <span className="score-q">What is it doing now?</span>

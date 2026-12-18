@@ -52,6 +52,7 @@ def settings(tmp_path) -> Settings:
         data_dir=str(tmp_path / "var"),
         slippage_bps=0.0,
         fill_timeout_seconds=2,
+        flatten_at="15:05",  # the engine tests were written around a 15:05 flatten
     )
     s.apply_hard_limits()
     return s

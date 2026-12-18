@@ -44,7 +44,7 @@ log = logging.getLogger(__name__)
 STATE_KEY, DESK_KEY, HISTORY_KEY, MEMORY_KEY, PARAMS_KEY = "intraday_state", "ai_desk", "ai_history", "ai_memory", "ai_params"
 SETTLE_SECONDS = 6.0  # wait this long after a bar closes for Yahoo to publish it
 FRESH_SECONDS = 200.0  # enter only on a bar that closed this recently
-MAX_REVIEWS_PER_BAR = 4
+MAX_REVIEWS_PER_BAR = 2  # free LLM tiers allow ~7,000 input tokens a minute; a review is ~2,500
 MAX_DECISIONS = 80
 RETRAIN_AFTER_HOURS = 20.0
 
@@ -378,8 +378,10 @@ class IntradayRunner:
         summary = control.get("ai_model") or {}
         extra = {
             "market": market,
-            "ml": {"track_record": {k: summary.get(k) for k in ("verdict_text", "best", "all") if summary.get(k)}}
-            if summary else {"track_record": "no model trained yet; every setup is passed through unscored"},
+            # The model's overall track record is deliberately not shown: when it says nothing has been
+            # profitable, "skip" is the only sensible answer to every setup, and the trader's answers then
+            # say nothing about this setup against the day's others (reports/Making the intraday desk profitable.md).
+            "ml": {} if summary else {"note": "no model trained yet; every setup is passed through unscored"},
             # Empty unless the harness's memory mode is "inject": lessons are journalled, not fed back.
             "lessons": lessons_for_prompt(control),
         }
@@ -407,7 +409,8 @@ class IntradayRunner:
             st["shadows"][sid] = shadow
 
             if not c.taken:
-                dec.update(verdict="skip", by="model", note="scored below the floor" if c.prob is not None else "a better setup fired on the same bar")
+                dec.update(verdict="skip", by="model",
+                           note=c.why_not or ("scored below the floor" if c.prob is not None else "a better setup fired on the same bar"))
                 continue
             if not can_enter:
                 dec.update(verdict="skip", by="desk", note="not taking new trades right now")

@@ -33,12 +33,16 @@ export type GatePoint = { n: number; mean: number; lower: number; upper: number 
 export type GateRole = {
   role: string; label: string; harness_id: string; stage: "shadow" | "active"; n: number; n_min: number; alpha: number;
   mean: number | null; lower: number | null; upper: number | null;
-  /** Running total of the role's marginal value, in R. */
+  /** Running total of the role's selection value (its picks against its skips, day by day), in R. */
   cum: number;
   /** What its calls have cost in total, in R. */
   cost_r: number;
   vetoes: number; shrinks: number;
-  verdict: "proven" | "inconclusive" | "drag" | "too_few"; verdict_text: string;
+  /** Setups it let through, and on how many days; promotion needs min_takes on min_take_days. */
+  takes?: number; take_days?: number; min_takes?: number; min_take_days?: number;
+  /** Against taking everything at full size: coverage, not skill. Only used to demote an active role. */
+  cum_vs_all?: number;
+  verdict: "proven" | "inconclusive" | "drag" | "too_few" | "too_few_takes"; verdict_text: string;
   /** Scored setups still needed before a promotion is possible, or null once there are enough. */
   needs: number | null;
   series: GatePoint[];

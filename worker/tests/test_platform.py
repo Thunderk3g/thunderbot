@@ -55,7 +55,7 @@ class TestOverrides:
 class TestStrategies:
     def test_catalog_and_params(self):
         names = {c["name"] for c in catalog()}
-        assert names == {"orb", "vwap_reversion", "ema_pullback", "momentum", "ai"}
+        assert names == {"orb", "vwap_reversion", "ema_pullback", "momentum", "gap_fade", "ai"}
         for c in catalog():
             for p in c["params"]:
                 assert p["min"] <= p["default"] <= p["max"]
@@ -67,7 +67,7 @@ class TestStrategies:
     def test_strategies_produce_valid_signals_on_synthetic_data(self, name):
         data = synthetic_history(["X"], date(2026, 1, 5), 15, seed=3)["X"]
         # Synthetic volume never surges, so the momentum generators are run without their volume test here.
-        strat = build_strategy(name, {"volume_mult": 0.5} if name == "momentum" else None)
+        strat = build_strategy(name, {"volume_mult": 0.5} if name == "momentum" else {"min_gap_pct": 0.5} if name == "gap_fade" else None)
         if name == "ai":
             strat.generators[-1].p.volume_mult = 0.5
         n = 0

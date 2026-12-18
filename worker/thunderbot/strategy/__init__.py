@@ -6,12 +6,13 @@ from typing import Any
 from .ai import AIEnsemble
 from .base import Strategy
 from .ema_pullback import EMAPullback
+from .gap_fade import GapFade
 from .momentum import MomentumBurst
 from .orb import OpeningRangeBreakout
 from .vwap_reversion import VWAPReversion
 
 STRATEGIES: dict[str, type[Strategy]] = {
-    cls.name: cls for cls in (OpeningRangeBreakout, VWAPReversion, EMAPullback, MomentumBurst, AIEnsemble)
+    cls.name: cls for cls in (OpeningRangeBreakout, VWAPReversion, EMAPullback, MomentumBurst, GapFade, AIEnsemble)
 }
 
 
@@ -54,5 +55,5 @@ def catalog() -> list[dict[str, Any]]:
     return out
 
 
-__all__ = ["Strategy", "OpeningRangeBreakout", "VWAPReversion", "EMAPullback", "MomentumBurst", "AIEnsemble", "STRATEGIES",
+__all__ = ["Strategy", "OpeningRangeBreakout", "VWAPReversion", "EMAPullback", "MomentumBurst", "GapFade", "AIEnsemble", "STRATEGIES",
            "build_strategy", "catalog", "coerce_params"]

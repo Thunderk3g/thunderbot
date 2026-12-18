@@ -102,6 +102,7 @@ export async function POST(req: Request) {
     const clean: Record<string, number> = {};
     if (p.strict === 0 || p.strict === 1) clean.strict = p.strict;
     if (typeof p.min_stop_pct === "number" && p.min_stop_pct >= 0 && p.min_stop_pct <= 3) clean.min_stop_pct = p.min_stop_pct;
+    if (p.with_index === 0 || p.with_index === 1) clean.with_index = p.with_index;
     if (typeof p.min_prob === "number" && p.min_prob >= 0 && p.min_prob <= 0.9) clean.min_prob = p.min_prob;
     return guard(async () => {
       await setControl("ai_params", clean, `AI desk settings changed: ${JSON.stringify(clean)}`);

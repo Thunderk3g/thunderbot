@@ -24,7 +24,7 @@ mode = "journal_only"
 # max_leverage = 1.0
 
 [instruments]
-# Stocks the intraday desk may watch. Empty means the built-in list of 24 liquid Nifty 50 names
+# Stocks the intraday desk may watch. Empty means the built-in Nifty 100 list
 # (or TB_AI_SYMBOLS where the worker runs).
 desk_symbols = []
 

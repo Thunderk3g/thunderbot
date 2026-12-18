@@ -25,7 +25,7 @@ MODEL_NAME = "intraday_setups"
 TOP_SHARES = (1.0, 0.5, 0.3, 0.2, 0.1)  # the report shows the best-scored half, 30%, 20% and 10% of setups
 LEARN_SHARE = 0.3  # paper learning trades the best-scored 30%
 MIN_DAYS, MIN_SAMPLES, STEP_DAYS = 20, 300, 5
-DEFAULT_MIN_STOP_PCT = 0.8
+DEFAULT_MIN_STOP_PCT = 1.5
 # Deliberately small and heavily regularised: a few thousand noisy examples cannot support more, and a
 # larger model scored worse than chance out of sample when this was first run (12 Nov 2026).
 FIT = {"n_trees": 60, "depth": 2, "lr": 0.05, "l2": 20.0, "colsample": 0.6}
@@ -44,6 +44,55 @@ def _stats(r: list[float]) -> dict[str, Any]:
     t = mean / math.sqrt(var / n) if var > 0 else None
     return {"n": n, "win_pct": round(sum(1 for x in r if x > 0) / n * 100, 1), "avg_r": round(mean, 3),
             "total_r": round(sum(r), 2), "t": None if t is None else round(t, 2)}
+
+
+def selection_test(days: list[str], p: Any, r: Any, share: float = LEARN_SHARE, n_perm: int = 2000,
+                   n_boot: int = 2000, seed: int = 11) -> dict[str, Any]:
+    """Is the model's pick better than chance, judged the way the desk trades: day by day?
+
+    Setups on one day move together, so they are not independent. Two tests that respect that:
+
+    - **Within-day placebo.** Each day, pick the same number of setups the model picked, at random, and
+      compare the average result. The share of placebo runs that do at least as well is the p-value.
+    - **Day bootstrap.** Resample whole days with replacement to put a 90% range on the picked setups'
+      average result after costs, and on how much they beat that day's average.
+    """
+    import numpy as np
+
+    days_arr = np.asarray(days)
+    p, r = np.asarray(p, dtype=float), np.asarray(r, dtype=float)
+    cut = float(np.quantile(p, 1 - share))
+    picked = p >= cut
+    groups = [np.flatnonzero(days_arr == d) for d in sorted(set(days))]
+    groups = [g for g in groups if len(g)]
+    k = [int(picked[g].sum()) for g in groups]
+    total_k = sum(k)
+    if total_k == 0:
+        return {"n": 0}
+    actual = float(r[picked].mean())
+    rng = np.random.default_rng(seed)
+    better = 0
+    for _ in range(n_perm):
+        s = 0.0
+        for g, kk in zip(groups, k):
+            if kk:
+                s += float(r[rng.choice(g, kk, replace=False)].sum())
+        better += s / total_k >= actual - 1e-12
+    picked_sum = np.array([float(r[g][picked[g]].sum()) for g in groups])
+    lift_sum = np.array([float((r[g][picked[g]] - r[g].mean()).sum()) for g in groups])
+    kk_arr = np.array(k, dtype=float)
+    boot_mean, boot_lift = [], []
+    for _ in range(n_boot):
+        idx = rng.integers(0, len(groups), len(groups))
+        n = kk_arr[idx].sum()
+        if n:
+            boot_mean.append(picked_sum[idx].sum() / n)
+            boot_lift.append(lift_sum[idx].sum() / n)
+    lo, hi = np.quantile(boot_mean, [0.05, 0.95]) if boot_mean else (np.nan, np.nan)
+    llo, lhi = np.quantile(boot_lift, [0.05, 0.95]) if boot_lift else (np.nan, np.nan)
+    return {"n": total_k, "days": len(groups), "avg_r": round(actual, 3), "lift_r": round(float(lift_sum.sum() / total_k), 3),
+            "p_value": round((better + 1) / (n_perm + 1), 3),
+            "ci90": [round(float(lo), 3), round(float(hi), 3)], "lift_ci90": [round(float(llo), 3), round(float(lhi), 3)]}
 
 
 def _verdict(best: dict[str, Any], everything: dict[str, Any], auc: float | None, strict: float | None) -> tuple[str, str]:
@@ -115,6 +164,12 @@ def train(samples: list[Sample], progress: Callable[[float], Any] = lambda p: No
         by_share[f"{int(share * 100)}"] = {"floor": round(cut, 3), **_stats(oos_r[oos_p >= cut].tolist())}
     auc = gbm.auc(oos_y, oos_p)
     code, text = _verdict(by_share[f"{int(LEARN_SHARE * 100)}"], everything, auc, strict)
+    sel = selection_test([s.day.isoformat() for s in oos], oos_p, oos_r)
+    if sel.get("n"):
+        text += (f" Against picking the same number of setups at random on each day, the model's picks did better "
+                 f"{'than chance' if sel['p_value'] < 0.05 else 'by an amount chance explains'} (p = {sel['p_value']}); "
+                 f"their result after costs, resampling whole days, is between {sel['ci90'][0]:+.2f}R and {sel['ci90'][1]:+.2f}R "
+                 f"a trade (90%). Only a range wholly above zero would mean a profitable group.")
 
     by_gen: dict[str, list[float]] = defaultdict(list)
     for s in oos:
@@ -152,7 +207,7 @@ def train(samples: list[Sample], progress: Callable[[float], Any] = lambda p: No
             "from": days[start].isoformat(), "setups": int(seen.sum()), "auc": _round(auc),
             "brier": round(float(((oos_p - oos_y) ** 2).mean()), 4),
             "brier_base": round(float(((base_rate - oos_y) ** 2).mean()), 4),
-            "base_win_pct": round(base_rate * 100, 1), "all": everything, "by_share": by_share,
+            "base_win_pct": round(base_rate * 100, 1), "all": everything, "by_share": by_share, "selection": sel,
             "by_generator": {g: _stats(v) for g, v in sorted(by_gen.items())}, "buckets": buckets, "curve": curve,
         },
         "verdict": code, "verdict_text": text, "importance": [[k, v] for k, v in top],
@@ -204,11 +259,22 @@ def run_training(settings: Settings, store: Any, symbols: list[str],
 
     note = ""
     if data is None:
-        data, _, errors = fetch_many(list(symbols) + [INDEX], settings.interval_minutes, HISTORY_DAYS, now_ist(), workers=6)
+        from . import archive
+
+        data, _, errors = fetch_many(list(symbols) + [INDEX], settings.interval_minutes, HISTORY_DAYS, now_ist(), workers=8)
         if errors:
             note = "No history from Yahoo for: " + ", ".join(sorted(errors)) + "."
         if not any(k != INDEX for k in data):
             raise TrainError("Yahoo returned no intraday history; try again later")
+        # Keep every day Yahoo still serves, and add back the older days kept before they fell out of its window.
+        archive.save(store, data, settings.interval_minutes)
+        first = min((b.ts.date() for bars in data.values() for b in bars[:1]), default=None)
+        if first is not None:
+            older = archive.load_older(store, first)
+            older = {k: v for k, v in older.items() if k in data}
+            if older:
+                data = archive.merge(older, data)
+                note = (note + " " if note else "") + f"Includes {len({b.ts.date() for v in older.values() for b in v})} archived days older than Yahoo's 60-day window."
     progress(0.1)
     samples = build_samples(data, settings, progress=lambda p: progress(0.1 + 0.5 * p), min_stop_pct=min_stop_pct)
     model, report = train(samples, progress=lambda p: progress(0.6 + 0.4 * p), min_stop_pct=min_stop_pct)

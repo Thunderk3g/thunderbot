@@ -134,7 +134,7 @@ export default function GuideView({ go }: { go?: Go }) {
             <h3>The desk</h3>
             <p className="soft">This exists to keep testing, on paper, whether an edge ever appears. It lives in the {link("/lab/desk", "Lab")}.</p>
             <dl>
-              <dt>Trades</dt><dd>24 liquid Nifty 50 stocks, intraday only</dd>
+              <dt>Trades</dt><dd>The Nifty 100 stocks, intraday only</dd>
               <dt>Decides</dt><dd>Every five minutes, 09:30 to 14:30; flat by 15:05</dd>
               <dt>Who decides</dt><dd>Four rule sets propose, a small model scores, an LLM takes or skips</dd>
               <dt>Evidence</dt><dd>No edge found; it loses about a quarter of its risk a trade</dd>

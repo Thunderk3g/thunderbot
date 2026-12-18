@@ -3,4 +3,5 @@ strategy = "ai"
 
 [params]
 strict = 0          # 0: learning, trade the best-scored 30% of setups. 1: only what the model expects to profit.
-min_stop_pct = 0.8  # stops closer than this are widened, because charges cost about 0.2% a round trip
+min_stop_pct = 1.5  # stops closer than this are widened: costs are about 0.29R a trade at 0.8%, 0.19R at 1.5%
+with_index = 1      # 1: skip setups that go against the Nifty's move so far today (the worst slice, live and in backtest)

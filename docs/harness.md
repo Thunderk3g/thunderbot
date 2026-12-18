@@ -152,36 +152,46 @@ postpone, and it is not scored in R.
 ### What is measured
 
 Every setup a role was asked about is followed to its stop, target or the close, whether or not it was
-traded. So for each one the role's worth can be computed exactly, against leaving the setup alone:
+traded. So for each one the role's choice can be scored exactly. It is scored on **selection within the
+day**: how the setups it let through compare with the ones it held back that same day.
 
 ```
-delta = (w - 1) x R - c
+delta = (w - w_day) x R - c
 ```
 
 - `w` is the share of normal size the role asked for: 1 to leave it alone, 0 for a veto, in between for a
   shrink. An approval below the confidence the engine requires counts as 0, and so does a failed call
   that skips the trade.
+- `w_day` is the average of `w` over every setup the role was asked about that day.
 - `R` is what the setup went on to make in units of risk, **after charges and slippage**, at the size the
   risk limits would have given it.
 - `c` is what the call cost, in the same units.
 
-| The role... | delta |
+| On a day with two setups, the role... | delta for the two |
 |---|---|
-| vetoed a setup that lost 1R | +1R |
-| vetoed a setup that made 2R | −2R |
-| halved a setup that lost 1R | +0.5R |
-| left a setup alone | −c: it has to earn back its own fee |
+| took the one that made 2R and vetoed the one that lost 1R | +1R and +0.5R |
+| took the loser and vetoed the winner | −0.5R and −1R |
+| vetoed both, or took both | −c each: no choice was made, so there is nothing to credit |
 
-Comparing the average of approved setups with the average of vetoed ones does not measure this. A role
-that approves setups making +0.35R and vetoes ones making +0.15R looks good on that comparison, and
-every one of its vetoes gave up +0.15R.
+**Why not score against taking everything**, with `(w - 1) x R`? Because that pays a role for vetoing
+whenever setups lose on average. On the live desk every setup lost after costs, the LLM said skip to 214
+of 216 setups, and on that yardstick it looked worth about +0.2R a setup. In a simulation matching the
+desk's journal, a policy of skipping everything was promoted in 181 of 200 runs
+(`reports/Making the intraday desk profitable.md`). The difference splits exactly:
+`(w - 1) R = (w_day - 1) R + (w - w_day) R`. The first part is how much the role trades (coverage); only
+the second is which setups it picks (skill). Coverage is still added up, as `cum_vs_all`, and an active
+role whose answers have cost more than `demote_cum_r` against taking everything is sent back to shadow.
+
+Comparing the average of approved setups with the average of vetoed ones across all days does not measure
+this either: a role that approves on good days and vetoes on bad ones gets credit for the market, not
+for its choices. A day is scored once it is over, so every setup of the day has its outcome.
 
 Before scoring, R is clipped to the range in `gates.toml` (−2 to 4 by default) and a call's cost is
 capped (0.5R by default), so one freak trade cannot decide the result.
 
 ### Looking as often as you like
 
-The average of `delta` is the role's worth per setup. It is shown with a 95% range that is valid at
+The average of `delta` is what the role's choices are worth per setup. It is shown with a 95% range that is valid at
 every look: a confidence sequence, not an ordinary confidence interval. Checking an ordinary interval
 every day and acting when it looks good makes it wrong far more than 5% of the time. A confidence
 sequence is built so that the truth lies inside every one of its ranges at once with 95% probability,
@@ -194,8 +204,8 @@ Ramdas (2024), in `worker/thunderbot/stats/confseq.py`, about sixty lines of pla
 
 | Move | When |
 |---|---|
-| Shadow to active | at least `n_min` scored setups (100 by default, never fewer than 30) **and** the lower bound is above zero |
-| Active to shadow | the upper bound is below zero, **or** the running total is below `demote_cum_r` (−5R by default) |
+| Shadow to active | at least `n_min` scored setups (100 by default, never fewer than 30), **and** at least `min_takes` setups it let through (30) on `min_take_days` days (10), **and** the lower bound is above zero |
+| Active to shadow | the upper bound is below zero, **or** its answers have cost more than `demote_cum_r` (−5R by default) in total against taking everything |
 
 The desk checks after every close. The Lab page can ask for a check at any time. Each move is recorded
 as an event with the numbers behind it.

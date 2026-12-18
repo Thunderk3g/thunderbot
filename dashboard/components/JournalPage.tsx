@@ -17,7 +17,7 @@ type Ledger = { rows: Row[]; attribution: { n: number; taken: number; all_r: num
 type Rec = Record<string, unknown>;
 type One = { signal: Rec; decision: Rec | null; outcome: Rec | null; orders: Rec[]; trades: Rec[] };
 
-const SETUP: Record<string, string> = { orb: "Opening-range breakout", vwap_reversion: "VWAP reversion", ema_pullback: "EMA pullback", momentum: "Momentum burst", ai: "Desk setup" };
+const SETUP: Record<string, string> = { orb: "Opening-range breakout", vwap_reversion: "VWAP reversion", ema_pullback: "EMA pullback", momentum: "Momentum burst", gap_fade: "Opening-gap fade", ai: "Desk setup" };
 const LLM_WORD: Record<Row["llm"], string> = { take: "said take", shrunk: "cut the size", skip: "said skip", failed: "call failed", none: "not asked" };
 const str = (v: unknown) => (v === null || v === undefined ? "" : String(v));
 const numOf = (v: unknown) => (v === null || v === undefined || v === "" ? null : Number(v));

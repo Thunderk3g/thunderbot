@@ -1,4 +1,4 @@
-"""The AI ensemble: four rule-based setup generators, each setup scored by the trained model.
+"""The AI ensemble: five rule-based setup generators, each setup scored by the trained model.
 
 A generator proposes a trade with fixed entry, stop and target. The model estimates the chance that
 it ends in profit after costs, from features of that bar. Setups below ``min_prob`` are dropped (and
@@ -19,6 +19,7 @@ from ..ai.gbm import predict_one
 from ..models import Candle, Signal
 from .base import Strategy
 from .ema_pullback import EMAPullback, EMAPullbackParams
+from .gap_fade import GapFade, GapFadeParams
 from .momentum import MomentumBurst, MomentumParams
 from .orb import OpeningRangeBreakout, ORBParams
 from .vwap_reversion import VWAPReversion, VWAPReversionParams
@@ -31,9 +32,15 @@ class AIParams:
     strict: int = 0
     min_prob: float = 0.0  # an explicit probability floor; 0 leaves the floor to the model's own report
     # Stops closer than this are widened (target moved to keep the same reward-to-risk). Charges and
-    # slippage are about 0.2% of a position, so a 0.3% stop loses most of its risk to costs alone.
-    min_stop_pct: float = 0.8
+    # slippage are about 0.2% of a position, so cost per unit of risk falls as the stop widens: about
+    # 0.29R at 0.8%, 0.19R at 1.5% (reports/Making the intraday desk profitable.md).
+    min_stop_pct: float = 1.5
+    # 1 = skip setups that go against the Nifty's move so far today. Counter-index setups were the worst
+    # slice in both the 40-day backtest (-0.37R vs -0.13R) and the live desk (-0.43R vs -0.27R).
+    with_index: int = 1
     allow_short: bool = True
+
+AGAINST_INDEX_PCT = 0.1  # the Nifty has moved at least this much (%) since the open against the trade
 
 
 def widen(sig: Signal, min_stop_pct: float) -> Signal:
@@ -51,6 +58,7 @@ def make_generators(allow_short: bool = True) -> list[Strategy]:
         VWAPReversion(VWAPReversionParams(allow_short=allow_short)),
         EMAPullback(EMAPullbackParams(allow_short=allow_short)),
         MomentumBurst(MomentumParams(allow_short=allow_short)),
+        GapFade(GapFadeParams(allow_short=allow_short)),
     ]
 
 
@@ -60,18 +68,20 @@ class Candidate:
     generator: str
     prob: float | None
     taken: bool
+    why_not: str = ""  # when not taken: why, in a few words
 
 
 class AIEnsemble(Strategy):
     name = "ai"
     label = "AI desk (ML-scored setups)"
     description = (
-        "Runs four setup generators at once (opening-range breakout, VWAP reversion, EMA pullback, momentum "
+        "Runs five setup generators at once (opening-range breakout, VWAP reversion, EMA pullback, momentum, gap fade "
         "burst) and scores every setup with a model trained on what such setups did in the last 60 days, "
         "after costs. Only setups above the probability floor go on to the LLM trader and the risk limits."
     )
     params_cls = AIParams
     param_specs = [
+        {"name": "with_index", "label": "Only trade with the Nifty's direction (1 = yes)", "type": "int", "min": 0, "max": 1, "step": 1},
         {"name": "strict", "label": "Only trade when the model expects a profit (1 = yes)", "type": "int", "min": 0, "max": 1, "step": 1},
         {"name": "min_prob", "label": "Probability floor (0 = set by the model)", "type": "float", "min": 0.0, "max": 0.9, "step": 0.01},
         {"name": "min_stop_pct", "label": "Minimum stop distance %", "type": "float", "min": 0.0, "max": 3.0, "step": 0.1},
@@ -164,7 +174,10 @@ class AIEnsemble(Strategy):
                 "ml_expected_r": self.expected_r(prob), "ml_model": self.model_id, "x": feats,
             })
             floor = self.floor
-            out.append(Candidate(ai_sig, g.name, prob, taken=prob is None or (floor is not None and prob >= floor)))
+            against = self.p.with_index and g.name != "gap_fade" and feats.get("idx_ret_open", 0.0) <= -AGAINST_INDEX_PCT
+            passes = prob is None or (floor is not None and prob >= floor)
+            why = "against the Nifty's move today" if against else "" if passes else "scored below the floor"
+            out.append(Candidate(ai_sig, g.name, prob, taken=passes and not against, why_not=why))
         return out
 
     def on_bar(self, symbol: str, session_bars: Sequence[Candle], prior_bars: Sequence[Candle] = ()) -> Signal | None:

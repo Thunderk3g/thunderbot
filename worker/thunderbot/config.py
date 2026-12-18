@@ -26,10 +26,12 @@ HARD_MAX_DAILY_LOSS_PCT = 10.0
 LATEST_FLATTEN = "15:15"  # Groww auto-squares MIS at 15:20
 
 LLM_EFFORTS = ("low", "medium", "high", "xhigh", "max")
-# Liquid Nifty 50 names: tight spreads, and Yahoo serves 5-minute bars for all of them.
-AI_UNIVERSE = ("RELIANCE", "HDFCBANK", "ICICIBANK", "INFY", "TCS", "SBIN", "AXISBANK", "KOTAKBANK", "LT", "ITC",
-               "BHARTIARTL", "BAJFINANCE", "MARUTI", "SUNPHARMA", "TATASTEEL", "NTPC", "ADANIENT", "ADANIPORTS",
-               "TITAN", "HCLTECH", "JSWSTEEL", "HINDALCO", "COALINDIA", "ONGC")
+# The Nifty 100: liquid enough for tight spreads, and wide enough to see the rarer setups (large opening
+# gaps, stocks in play) that a short list of the biggest names almost never shows. Yahoo serves 5-minute
+# bars for all of them, and a pass over 100 stocks takes about a second.
+AI_UNIVERSE = tuple(
+    s.strip().upper() for s in (Path(__file__).parent / "universes" / "nifty100.txt").read_text().splitlines()
+    if s.strip() and not s.startswith("#"))
 DEFAULT_HOLIDAYS = Path(__file__).parent / "universes" / "nse_holidays.txt"  # used when TB_HOLIDAYS_FILE is unset
 
 # Keys the dashboard may change at runtime, with (type, min, max) bounds.
@@ -111,7 +113,7 @@ class Settings:
     interval_minutes: int = 5
     entry_start: str = "09:30"
     entry_end: str = "14:30"
-    flatten_at: str = "15:05"
+    flatten_at: str = "15:15"  # Groww squares off MIS at 15:20 (15:25 with the closing auction); 15:15 is the latest allowed
     holidays_file: str | None = None
     poll_seconds: float = 10.0
 
