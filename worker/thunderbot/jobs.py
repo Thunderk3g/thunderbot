@@ -381,7 +381,7 @@ class JobRunner:
         from . import harness
 
         ai_params = {**((harness.current().plans.get("desk") or {}).get("params") or {}), **(control.get("ai_params") or {})}
-        symbols = [str(x).upper() for x in (params.get("symbols") or s.ai_symbols)][:60]
+        symbols = [str(x).upper() for x in (params.get("symbols") or s.ai_symbols)][:120]
         try:
             return run_training(s, self.store, symbols, progress,
                                 min_stop_pct=float(ai_params.get("min_stop_pct", DEFAULT_MIN_STOP_PCT)))
